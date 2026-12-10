@@ -4,6 +4,14 @@
 
 ## Unreleased
 
+## 1.0.47 - 2026-12-10
+
+### Added
+
+- **Open In › draw.io Desktop Application.** Right-click a `*.drawio.png` › *Open In* now lists draw.io next to
+  Finder and the associated application, so the way to edit the diagram is visible in the menu, not only on
+  double-click.
+
 ## 1.0.46 - 2026-11-23
 
 ### Added

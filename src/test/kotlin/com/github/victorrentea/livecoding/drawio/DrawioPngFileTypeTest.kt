@@ -1,5 +1,7 @@
 package com.github.victorrentea.livecoding.drawio
 
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 
@@ -24,5 +26,15 @@ class DrawioPngFileTypeTest : BasePlatformTestCase() {
     fun testPlainDrawioSourceIsNotClaimed() {
         val fileType = FileTypeManager.getInstance().getFileTypeByFileName("ConceptualModel.drawio")
         assertNotSame(DrawioPngFileType, fileType)
+    }
+
+    /** Right-click › Open In lists draw.io, right under "Open in Associated Application". */
+    fun testOpenInDrawioSitsInTheOpenInSubmenu() {
+        val am = ActionManager.getInstance()
+        val action = am.getAction("LiveCoding.OpenInDrawio")
+        assertInstanceOf(action, OpenInDrawioAction::class.java)
+        val ids = (am.getAction("RevealGroup") as DefaultActionGroup)
+            .getChildActionsOrStubs().map { am.getId(it) }
+        assertEquals(ids.indexOf("OpenInAssociatedApplication") + 1, ids.indexOf("LiveCoding.OpenInDrawio"))
     }
 }

@@ -32,6 +32,8 @@ object DrawioPngFileType : INativeFileType {
     override fun getName() = "Draw.io PNG"
     override fun getDescription() = "Draw.io diagram embedded in a PNG"
     override fun getDefaultExtension() = "drawio.png"
+    fun isDrawioPng(file: VirtualFile) = file.name.endsWith(".drawio.png", ignoreCase = true)
+
     override fun getIcon(): Icon = AllIcons.FileTypes.Diagram
     override fun isBinary() = true
 
@@ -47,7 +49,8 @@ object DrawioPngFileType : INativeFileType {
         return true
     }
 
-    private fun openInDrawio(project: Project?, file: VirtualFile) {
+    /** Blocking: run it off the EDT. Also behind the explicit Open In › draw.io action. */
+    internal fun openInDrawio(project: Project?, file: VirtualFile) {
         if (SystemInfo.isMac && launch("open", "-b", MAC_BUNDLE_ID, file.presentableUrl)) return
 
         // Not a Mac, or draw.io Desktop is not installed here: fall back to the OS association,

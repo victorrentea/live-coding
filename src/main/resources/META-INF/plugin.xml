@@ -36,6 +36,15 @@
             <keyboard-shortcut first-keystroke="shift F8" keymap="$default"/>
         </action>
 
+        <!-- Right-click › Open In › draw.io, on a *.drawio.png. See OpenInDrawioAction. -->
+        <action id="LiveCoding.OpenInDrawio"
+                class="com.github.victorrentea.livecoding.drawio.OpenInDrawioAction"
+                text="Open in draw.io Desktop Application"
+                description="Open this draw.io-exported PNG for editing in the draw.io Desktop app"
+                icon="AllIcons.FileTypes.Diagram">
+            <add-to-group group-id="RevealGroup" anchor="after" relative-to-action="OpenInAssociatedApplication"/>
+        </action>
+
         <action id="LiveCoding.ToggleTokenHighlighting"
                 class="com.github.victorrentea.livecoding.tokens.ToggleTokenHighlightingAction"
                 text="Highlight LLM Token Boundaries"
