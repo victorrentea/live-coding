@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+## 1.0.48 - 2026-12-10
+
+### Fixed
+
+- **Walkie Talkie binds the terminal again on IntelliJ 2026.3.** 2026.3 runs every terminal tab on the reworked
+  engine, whose tabs are not classic terminal widgets, so the bridge answered *no terminal open* with a terminal
+  selected. It now finds the selected tab through the reworked terminal's own API (by reflection: the plugin still
+  builds against 2025.1) and delivers into it, Return and screen read-back included; classic tabs work as before.
+
 ## 1.0.47 - 2026-12-10
 
 ### Added

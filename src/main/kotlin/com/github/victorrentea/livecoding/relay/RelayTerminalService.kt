@@ -95,6 +95,9 @@ class RelayTerminalService : Disposable {
     private data class ChatRef(val project: Project, val toolWindowId: String, var input: javax.swing.text.JTextComponent, val name: String)
     private val chats = ConcurrentHashMap<Int, ChatRef>()
 
+    /** Tabs of the reworked terminal (IntelliJ 2026.3+), which are not `TerminalWidget`s — see [ReworkedTerminal]. */
+    private val reworked = ConcurrentHashMap<Int, ReworkedTerminal>()
+
     fun start() {
         // One listener per IDE process, however many projects are open.
         if (!started.compareAndSet(false, true)) return
@@ -162,7 +165,7 @@ class RelayTerminalService : Disposable {
                 "/send" -> onEdt { send(exchange) }
                 "/caret" -> onEdt { caret(exchange) }
                 "/unbind" -> {
-                    idParam(exchange)?.let { bound.remove(it); chats.remove(it) }
+                    idParam(exchange)?.let { bound.remove(it); chats.remove(it); reworked.remove(it) }
                     respond(exchange, 200, """{"ok":true}""")
                 }
                 else -> respond(exchange, 404, """{"ok":false}""")
@@ -275,10 +278,18 @@ class RelayTerminalService : Disposable {
         // **The selected tab, not the first one.** `terminalWidgets` is a set in
         // no useful order, and Victor presses the key while looking at one
         // particular tab. The content manager is the only thing that knows which.
+        //
+        // **Either engine** (2026-12-10): the selected tab is asked of the classic
+        // engine, then of the reworked one IntelliJ 2026.3 runs every tab on;
+        // only with neither recognising it does any open tab do.
         val manager = TerminalToolWindowManager.getInstance(project)
         val selected = manager.toolWindow?.contentManager?.selectedContent
-        val widget = selected?.let { TerminalToolWindowManager.findWidgetByContent(it) }
-            ?: manager.terminalWidgets.firstOrNull()
+        val selectedWidget = selected?.let { TerminalToolWindowManager.findWidgetByContent(it) }
+        if (selectedWidget == null) {
+            ReworkedTerminal.selected(project)?.let { return bindReworked(exchange, it) }
+        }
+        val widget = selectedWidget ?: manager.terminalWidgets.firstOrNull()
+            ?: ReworkedTerminal.first(project)?.let { return bindReworked(exchange, it) }
             ?: return respond(exchange, 409, """{"ok":false,"error":"no terminal open"}""")
 
         val id = nextId.getAndIncrement()
@@ -314,6 +325,19 @@ class RelayTerminalService : Disposable {
             """"cwd":${cwd?.let { quote(it) } ?: "null"}}""")
     }
 
+    /** The same answer as a classic bind, for a reworked-terminal tab: name, shell pid, folder. */
+    private fun bindReworked(exchange: HttpExchange, term: ReworkedTerminal) {
+        val id = nextId.getAndIncrement()
+        reworked[id] = term
+        val name = term.name
+        val pid = term.shellPid
+        val cwd = term.currentDirectory
+        log.info("bind #$id reworked terminal “$name” shellPID=$pid cwd=$cwd")
+        respond(exchange, 200,
+            """{"ok":true,"id":$id,"name":${quote(name)},"shellPID":${pid ?: "null"},""" +
+            """"cwd":${cwd?.let { quote(it) } ?: "null"}}""")
+    }
+
     /**
      * Where a bound terminal is **now**, and whether anything is running in it.
      *
@@ -332,6 +356,14 @@ class RelayTerminalService : Disposable {
             }
             return respond(exchange, 200,
                 """{"ok":true,"kind":"chat","cwd":${chat.project.basePath?.let { quote(it) } ?: "null"}}""")
+        }
+        reworked[id]?.let { term ->
+            if (!term.isAlive) {
+                reworked.remove(id)
+                return respond(exchange, 404, """{"ok":false,"error":"that terminal is gone"}""")
+            }
+            return respond(exchange, 200,
+                """{"ok":true,"cwd":${term.currentDirectory?.let { quote(it) } ?: "null"}}""")
         }
         val ref = bound[id]
             ?: return respond(exchange, 404, """{"ok":false,"error":"that terminal is gone"}""")
@@ -370,6 +402,28 @@ class RelayTerminalService : Disposable {
             input.caretPosition = doc.length
             if (Regex(""""submit"\s*:\s*false""").find(body) == null) submitChat(input, input.text)
             return respond(exchange, 200, """{"ok":true,"name":${quote(chat.name)}}""")
+        }
+        reworked[id]?.let { term ->
+            if (!term.isAlive) {
+                reworked.remove(id)
+                return respond(exchange, 404, """{"ok":false,"error":"that terminal is gone"}""")
+            }
+            // Raw text, then the Return as its own write a beat later — the same
+            // two-write shape as the classic path below, for the same reasons.
+            term.sendText(line)
+            if (Regex(""""submit"\s*:\s*false""").find(body) == null) {
+                val edt = com.intellij.openapi.application.ApplicationManager.getApplication()
+                submitAfterPaste(
+                    write = { s -> edt.invokeLater { runCatching { term.sendText(s) } } },
+                    screen = {
+                        var text: String? = null
+                        edt.invokeAndWait { text = term.screen() }
+                        text
+                    },
+                    line = line,
+                )
+            }
+            return respond(exchange, 200, """{"ok":true,"name":${quote(term.name)}}""")
         }
         val ref = bound[id]
             ?: return respond(exchange, 404, """{"ok":false,"error":"that terminal is gone"}""")
@@ -411,7 +465,11 @@ class RelayTerminalService : Disposable {
             widget.sendCommandToExecute(line)
         } else {
             tty.write(line)
-            if (submit) submitAfterPaste(widget, tty, line)
+            if (submit) submitAfterPaste(
+                write = { s -> tty.write(s) },
+                screen = { jediScreen(widget) },
+                line = line,
+            )
         }
         respond(exchange, 200, """{"ok":true,"name":${quote(ref.name)}}""")
     }
@@ -564,18 +622,9 @@ class RelayTerminalService : Disposable {
      * blind second Return at 1.5 s instead: the cost is an Enter on an empty
      * prompt when the first one worked, which in Claude Code is nothing.
      */
-    private fun submitAfterPaste(widget: TerminalWidget, tty: TtyConnector, line: String) {
+    private fun submitAfterPaste(write: (String) -> Unit, screen: () -> String?, line: String) {
         val exec = AppExecutorUtil.getAppScheduledExecutorService()
         val opening = line.lineSequence().first().filterNot { it.isWhitespace() }.take(20)
-        fun screen(): String? = runCatching {
-            val buf = JBTerminalWidget.asJediTermWidget(widget)?.terminalTextBuffer ?: return@runCatching null
-            buf.lock()
-            try {
-                (0 until buf.height).joinToString("\n") { buf.getLine(it).text }
-            } finally {
-                buf.unlock()
-            }
-        }.getOrNull()
         fun stillInPrompt(text: String): Boolean {
             val squashed = text.filterNot { it.isWhitespace() }
             val prompt = squashed.lastIndexOf('❯')
@@ -585,7 +634,7 @@ class RelayTerminalService : Disposable {
                 || after.contains("pressEntertosend", ignoreCase = true)
         }
         fun press(n: Int) {
-            runCatching { tty.write("\r") }
+            runCatching { write("\r") }
             if (n >= 3) return
             exec.schedule({
                 val text = screen()
@@ -595,6 +644,17 @@ class RelayTerminalService : Disposable {
         }
         exec.schedule({ press(1) }, 500, TimeUnit.MILLISECONDS)
     }
+
+    /** A classic (JediTerm) tab's screen, or null when there is no JediTerm underneath. */
+    private fun jediScreen(widget: TerminalWidget): String? = runCatching {
+        val buf = JBTerminalWidget.asJediTermWidget(widget)?.terminalTextBuffer ?: return@runCatching null
+        buf.lock()
+        try {
+            (0 until buf.height).joinToString("\n") { buf.getLine(it).text }
+        } finally {
+            buf.unlock()
+        }
+    }.getOrNull()
 
     private fun connectorOf(widget: TerminalWidget): TtyConnector? =
         widget.ttyConnector
